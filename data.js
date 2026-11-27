@@ -34,7 +34,7 @@ window.BCITY_SETTINGS = {
   traffic: { enabled: true, vehicles: 150, speed: 1, drivesOnLeft: true },
   defaultLink: "https://wa.me/9539265919",   // website opened by VISIT WEBSITE on any building plot that has no link of its own, e.g. "https://www.yoursite.com"
   whatsapp: "https://wa.me/9539265919",   // WhatsApp number for enquiries (with country code, no +, no spaces or dashes)
-  plotMessage: "Hello AMSTUDIO DIGITAL, I am interested in plot {id}.       Please share its availability,    pricing,     and purchase details."
+ plotMessage: "HELLO AMSTUDIO :)\n\nI AM INTERESTED IN PLOT : \"{id}\"\nPLEASE SEARCH ITS AVAILABILITY, PRICING AND PURCHASE DETAILS..!\n\nTHANK YOU",   // message that opens in WhatsApp when a visitor taps ENQUIRE on a plot. {id} becomes the plot ID (e.g. COM-001-A) and {name} the business name.
 };
 
 /* BUILDINGS (3D models).  fit:true = shrink/grow the model to fit the plot,  fit:false = real size */
