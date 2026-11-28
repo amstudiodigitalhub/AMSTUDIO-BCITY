@@ -372,8 +372,10 @@
         <div class="contact-info">
           <h3>AM STUDIO DIGITAL</h3>
           <p>Building games. Creating virtual worlds that connect entertainment, businesses, brands, and people.</p>
-          <div class="contact-line"><b>EMAIL</b><a id="MAIL" href="mailto:Amstudiodigitalhub@gmail.com">Amstudiodigitalhub@gmail.com</a></div>
-          <div class="contact-line"><b>PHONE</b><a id="PHONE" href="https://wa.me/9539265919">9539265919</a></div>
+          <div class="contact-line"><b>EMAIL</b><a id="emailLink" href="mailto:your-email@example.com">[INSERT OFFICIAL EMAIL]</a></div>
+          <div class="contact-line"><b>PHONE</b><span>[INSERT BUSINESS PHONE]</span></div>
+          <div class="contact-line"><b>LOCATION</b><span>[INSERT COMPANY LOCATION]</span></div>
+          <div class="contact-line"><b>WEBSITE</b><span>[INSERT WEBSITE URL]</span></div>
         </div>
         <form id="contactForm">
           <h3>Send an inquiry</h3>
@@ -412,7 +414,7 @@
     document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
 
     // Static-site contact form: prepares an email; no server or database is required.
-    const CONTACT_EMAIL = 'Amstudiodigitalhub@gmail.com'; // Replace with your official email.
+    const CONTACT_EMAIL = 'your-email@example.com'; // Replace with your official email.
     document.getElementById('contactForm').addEventListener('submit', event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
@@ -107917,11 +107919,12 @@ Y29EZWNvZGVyTW9kdWxlIl0gPSBEcmFjb0RlY29kZXJNb2R1bGU7Cg==
       });
       placeBuildings();
       try { buildTraffic(); } catch (error) { console.warn('BCity: traffic could not start:', error); }
+      try { buildFlights(); } catch (error) { console.warn('BCity: flights could not start:', error); }
       console.info(`BCity map ready. Batched ${stats.batchedCount} repeated mesh objects; ${stats.retainedTargets} selectable targets.`);
     }
 
     // ---- Ambient traffic: cars, vans and buses drive along the roads between the plot blocks ----
-    // Roads are found automatically from the gaps between the plots, so no road data has to be maintained.
+    // Vehicles follow the road network below, keep to their lane and turn at the junctions.
     // Settings live in data.js (BCITY_SETTINGS.traffic).
     const TRAFFIC = Object.assign({ enabled: true, vehicles: 150, speed: 1, drivesOnLeft: true }, SETTINGS.traffic || {});
     let traffic = null;
@@ -107985,94 +107988,227 @@ Y29EZWNvZGVyTW9kdWxlIl0gPSBEcmFjb0RlY29kZXJNb2R1bGU7Cg==
       }
     };
 
-    // Finds the road corridors: stretches of the x (or z) axis that almost no plot covers.
-    function findGaps(rects, lo, hi) {
-      let min = Infinity, max = -Infinity;
-      rects.forEach((r) => { min = Math.min(min, r[lo]); max = Math.max(max, r[hi]); });
-      const step = 0.5, n = Math.ceil((max - min) / step);
-      const coverage = new Int16Array(n);
-      rects.forEach((r) => {
-        const a = Math.max(0, Math.floor((r[lo] - min) / step));
-        const b = Math.min(n - 1, Math.floor((r[hi] - min) / step));
-        for (let k = a; k <= b; k++) coverage[k]++;
-      });
-      let top = 0;
-      coverage.forEach((c) => { if (c > top) top = c; });
-      const limit = Math.floor(top * 0.2);
-      const gaps = [];
-      let start = -1;
-      for (let k = 0; k <= n; k++) {
-        const free = k < n && coverage[k] <= limit;
-        if (free && start < 0) start = k;
-        if (!free && start >= 0) {
-          const width = (k - start) * step;
-          if (start > 0 && k < n && width >= 5) gaps.push({ a: min + start * step, b: min + k * step });
-          start = -1;
+    // ---- Road network of the city model (metres; x runs west→east, z runs north→south) ----
+    // Vehicles drive ONLY on the roads listed here. If the roads in the 3D model change, update these lines.
+    //   at   : position of the road's centre line      from / to : where the road starts and ends
+    //   lane : distance from the centre line to the middle of the driving lane
+    const ROADS_NS = [   // roads running north-south (at = x, from/to = z)
+      ...[-500, -360, -240, -120, 120, 240, 360, 500].map((at) => ({ at, from: -740, to: 530, lane: 2.7 })),
+      { at: 0, from: -740, to: 530, lane: 10.6 }             // central avenue (grass median in the middle)
+    ];
+    const ROADS_EW = [   // roads running east-west (at = z, from/to = x). There is no road along the river.
+      ...[-740, -150, 330, 530].map((at) => ({ at, from: -500, to: 500, lane: 2.7 })),
+      // z = -620 and z = 410 stop at x = ±360: further out the metro station buildings stand on them
+      ...[-620, -500, -380, -30, 210, 410].map((at) => ({ at, from: -360, to: 360, lane: 2.7 })),
+      { at: 90, from: -360, to: 360, lane: 3 }               // ground road below the flyover
+    ];
+    const FLYOVER = { at: 90, from: -500, to: 500, lane: 3, rampFoot: 440, rampTop: 350, height: 8.19 };
+    const ROUNDABOUT = { x: 0, z: 410, radius: 33, reach: 52 };
+    const RIVER_BRIDGES = { from: -293, to: -237, height: 0.18 };
+    // Stretches where plots (or the arch at the south end of the avenue) cover part of a road in the model.
+    // shift moves the road's centre line there (+ = east or south), lane replaces the normal lane distance.
+    const ROAD_ADJUST = [
+      ...[-620, -500, 330, 530].map((at) => ({ dir: 'ew', at, from: -360, to: 360, shift: 1.2, lane: 2.2 })),
+      { dir: 'ns', at: -240, from: -30, to: 210, shift: 0.9, lane: 2.4 },
+      { dir: 'ns', at: -120, from: 90, to: 210, shift: 0.9, lane: 2.4 },
+      { dir: 'ns', at: 120, from: 90, to: 210, shift: -0.9, lane: 2.4 },
+      { dir: 'ns', at: 240, from: -150, to: 210, shift: -0.9, lane: 2.4 },
+      { dir: 'ns', at: 0, from: 410, to: 530, shift: 0, lane: 13.6 }   // outer lane, clear of the arch pillars
+    ];
+
+    // Metro viaduct pillars that stand on a road: vehicles steer around them.
+    //   dir / road : the road ('ns' at that x, 'ew' at that z)    along : position along it    across : position across it
+    const PILLARS = [
+      ...[-1, 1].flatMap((side) => [[-497.7, 496.6], [-418, 502.9], [-338, 504.3], [119, 504.5], [185.5, 503.8], [265.4, 499.3]]
+        .map(([along, across]) => ({ dir: 'ns', road: side * 500, along, across: side * across }))),
+      ...[-299, 299].map((along) => ({ dir: 'ew', road: -380, along, across: -382, pass: [0.5, 3.5] }))   // both lanes move south
+    ];
+
+    function steerAroundPillars(x, z) {
+      for (const p of PILLARS) {
+        const ns = p.dir === 'ns';
+        const distance = Math.abs((ns ? z : x) - p.along);
+        let across = ns ? x : z;
+        if (distance >= 24 || Math.abs(across - p.road) > 6) continue;
+        let target;
+        if (p.pass) {                                                  // fixed new position for each lane
+          target = p.road + p.pass[across < p.road ? 0 : 1];
+        } else {
+          if (Math.abs(across - p.across) >= 2.25) continue;           // this lane is already clear
+          const side = across >= p.across ? 1 : -1;
+          target = p.across + side * 2.25;
+          if (Math.abs(target - p.road) > 4.5) target = p.across - side * 2.25;     // no room on that side
         }
+        const w = Math.min(1, (24 - distance) / 16);
+        across += (target - across) * w * w * (3 - 2 * w);                         // smooth swerve
+        return ns ? [across, z] : [x, across];
       }
-      return gaps;
+      return [x, z];
     }
 
-    function buildLanes() {
-      indexPlots();
-      const rects = [];
-      plotObjects.forEach((objects) => objects.forEach((object) => {
-        if (!object.isMesh || !object.geometry) return;
-        if (!object.geometry.boundingBox) object.geometry.computeBoundingBox();
-        const box = object.geometry.boundingBox.clone().applyMatrix4(object.matrixWorld);
-        rects.push([box.min.x, box.max.x, box.min.z, box.max.z]);
-      }));
-      if (rects.length < 4) return [];
-      const lanes = [];
-      const addCorridor = (gap, alongX, extent) => {
-        const width = gap.b - gap.a;
-        const centre = (gap.a + gap.b) / 2;
-        const offset = Math.min(4, Math.max(2.4, width * 0.17));
-        [1, -1].forEach((sign) => {
-          // d = driving direction, left = the side to the left of the driver (top view, y up)
-          const d = alongX ? [sign, 0] : [0, sign];
-          const left = [d[1], -d[0]];
-          const side = TRAFFIC.drivesOnLeft ? 1 : -1;
-          const cx = alongX ? 0 : centre + left[0] * side * offset;
-          const cz = alongX ? centre + left[1] * side * offset : 0;
-          const from = sign > 0 ? extent[0] : extent[1];
-          const to = sign > 0 ? extent[1] : extent[0];
-          const lane = alongX
-            ? { sx: from, sz: cz, dx: d[0], dz: 0 }
-            : { sx: cx, sz: from, dx: 0, dz: d[1] };
-          lane.length = Math.abs(to - from);
-          if (lane.length > 40) lanes.push(lane);
+    // The 3D model leaves wedges of grass between the road ends and the roundabout: pave them.
+    function paveRoundaboutMouths() {
+      let asphalt = null;
+      cityRoot.traverse((o) => { if (!asphalt && o.isMesh && !o.isInstancedMesh && o.material.name === 'Material_4') asphalt = o.material; });
+      if (!asphalt) return;
+      const material = asphalt.clone();
+      material.vertexColors = false;
+      const outer = 42, steps = 16;
+      // direction of each arm (x, z) and half the width of its road
+      [[1, 0, 6], [0, 1, 17], [-1, 0, 6], [0, -1, 17]].forEach(([ax, az, half]) => {
+        const positions = [], normals = [], uvs = [], indices = [];
+        for (let k = 0; k <= steps; k++) {
+          const b = -half + (2 * half * k) / steps;
+          [Math.sqrt(outer * outer - b * b) - 0.4, outer + 0.05].forEach((a, i) => {
+            positions.push(ROUNDABOUT.x + ax * a - az * b, 0.015, ROUNDABOUT.z + az * a + ax * b);
+            normals.push(0, 1, 0);
+            uvs.push(0.1 + (0.8 * k) / steps, 0.4 + 0.2 * i);
+          });
+          if (k < steps) indices.push(2 * k, 2 * k + 2, 2 * k + 1, 2 * k + 1, 2 * k + 2, 2 * k + 3);
+        }
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+        geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+        geometry.setIndex(indices);
+        scene.add(new THREE.Mesh(geometry, material));
+      });
+    }
+
+    // Junctions (nodes) and the one-way driving directions that leave each of them (exits).
+    function buildRoadGraph() {
+      const nodes = new Map();
+      const node = (x, z) => {
+        const key = `${x},${z}`;
+        if (!nodes.has(key)) nodes.set(key, { x, z, exits: [], roundabout: x === ROUNDABOUT.x && z === ROUNDABOUT.z });
+        return nodes.get(key);
+      };
+      const edges = [];
+      const link = (a, b, lane, flyover, shiftX = 0, shiftZ = 0) => {
+        [[a, b], [b, a]].forEach(([from, to]) => {
+          const length = Math.hypot(to.x - from.x, to.z - from.z);
+          const edge = { from, to, length, lane, flyover, shiftX, shiftZ, dx: (to.x - from.x) / length, dz: (to.z - from.z) / length };
+          from.exits.push(edge);
+          edges.push(edge);
         });
       };
-      findGaps(rects, 0, 1).forEach((gap) => {   // roads running north-south
-        const near = rects.filter((r) => Math.abs(r[1] - gap.a) < 3 || Math.abs(r[0] - gap.b) < 3);
-        if (near.length < 2) return;
-        addCorridor(gap, false, [Math.min(...near.map((r) => r[2])), Math.max(...near.map((r) => r[3]))]);
+      const linkRoad = (dir, road, crossings, point) => {
+        const stops = crossings.sort((a, b) => a - b);
+        for (let k = 1; k < stops.length; k++) {
+          const middle = (stops[k - 1] + stops[k]) / 2;
+          const fix = ROAD_ADJUST.find((f) => f.dir === dir && f.at === road.at && middle > f.from && middle < f.to);
+          const shift = fix ? fix.shift : 0;
+          link(point(stops[k - 1]), point(stops[k]), fix ? fix.lane : road.lane, false, dir === 'ns' ? shift : 0, dir === 'ew' ? shift : 0);
+        }
+      };
+      const meets = (ns, ew) => ew.at >= ns.from && ew.at <= ns.to && ns.at >= ew.from && ns.at <= ew.to;
+      ROADS_NS.forEach((road) => {
+        const crossings = ROADS_EW.filter((ew) => meets(road, ew)).map((ew) => ew.at);
+        if (road.at === FLYOVER.from || road.at === FLYOVER.to) crossings.push(FLYOVER.at);
+        linkRoad('ns', road, crossings, (z) => node(road.at, z));
       });
-      findGaps(rects, 2, 3).forEach((gap) => {   // roads running east-west
-        const near = rects.filter((r) => Math.abs(r[3] - gap.a) < 3 || Math.abs(r[2] - gap.b) < 3);
-        if (near.length < 2) return;
-        addCorridor(gap, true, [Math.min(...near.map((r) => r[0])), Math.max(...near.map((r) => r[1]))]);
+      ROADS_EW.forEach((road) => {
+        linkRoad('ew', road, ROADS_NS.filter((ns) => meets(ns, road)).map((ns) => ns.at), (x) => node(x, road.at));
       });
-      return lanes;
+      link(node(FLYOVER.from, FLYOVER.at), node(FLYOVER.to, FLYOVER.at), FLYOVER.lane, true);
+      return edges;
+    }
+
+    // A point in the driving lane of an edge, "along" metres from a junction in the driving direction.
+    function lanePoint(edge, junction, along) {
+      const side = TRAFFIC.drivesOnLeft ? 1 : -1;
+      return [junction.x + edge.shiftX + edge.dz * side * edge.lane + edge.dx * along,
+              junction.z + edge.shiftZ - edge.dx * side * edge.lane + edge.dz * along];
+    }
+
+    function addCurve(points, a, b, c, d) {   // cubic curve from a to d (a is already in the list)
+      for (let k = 1; k <= 12; k++) {
+        const t = k / 12, s = 1 - t;
+        points.push([0, 1].map((i) => s * s * s * a[i] + 3 * s * s * t * b[i] + 3 * s * t * t * c[i] + t * t * t * d[i]));
+      }
+    }
+
+    // The path from "start" along the current road, through the junction at its end, onto the next road.
+    function buildLeg(start, edge, next) {
+      const junction = edge.to;
+      const points = [start];
+      if (junction.roundabout) {
+        const turn = TRAFFIC.drivesOnLeft ? 1 : -1;          // left-hand traffic circles clockwise
+        const { radius, reach } = ROUNDABOUT;
+        const merge = (lane) => Math.asin(lane / radius) + 0.25;   // wider roads join the circle at a wider angle
+        const a = Math.atan2(-edge.dz, -edge.dx) + turn * merge(edge.lane);
+        const b = Math.atan2(next.dz, next.dx) - turn * merge(next.lane);
+        const full = Math.PI * 2;
+        const sweep = ((((b - a) * turn) % full) + full) % full;
+        const ring = (angle) => [junction.x + Math.cos(angle) * radius, junction.z + Math.sin(angle) * radius];
+        const ahead = (p, dx, dz, d) => [p[0] + dx * d, p[1] + dz * d];
+        const tangent = (angle) => [-Math.sin(angle) * turn, Math.cos(angle) * turn];
+        const entry = lanePoint(edge, junction, -reach), exit = lanePoint(next, junction, reach);
+        points.push(entry);
+        addCurve(points, entry, ahead(entry, edge.dx, edge.dz, 10), ahead(ring(a), ...tangent(a), -10), ring(a));
+        const steps = Math.max(1, Math.ceil(sweep / 0.15));
+        for (let k = 1; k <= steps; k++) points.push(ring(a + (turn * sweep * k) / steps));
+        const leave = points[points.length - 1];
+        addCurve(points, leave, ahead(leave, ...tangent(b), 10), ahead(exit, next.dx, next.dz, -10), exit);
+      } else if (edge.dx * next.dx + edge.dz * next.dz > 0.9) {   // straight on (moving over gently if the lane shifts)
+        const before = lanePoint(edge, junction, -7), after = lanePoint(next, junction, 7);
+        points.push(before);
+        addCurve(points, before, lanePoint(edge, junction, -2), lanePoint(next, junction, 2), after);
+      } else {                                                    // left or right turn
+        const before = lanePoint(edge, junction, -(next.lane + 6.5));
+        const after = lanePoint(next, junction, edge.lane + 6.5);
+        const side = TRAFFIC.drivesOnLeft ? 1 : -1;
+        const corner = [junction.x + edge.shiftX + next.shiftX + side * (edge.dz * edge.lane + next.dz * next.lane),
+                        junction.z + edge.shiftZ + next.shiftZ - side * (edge.dx * edge.lane + next.dx * next.lane)];
+        const toward = (p) => [p[0] + (corner[0] - p[0]) * 2 / 3, p[1] + (corner[1] - p[1]) * 2 / 3];
+        points.push(before);
+        addCurve(points, before, toward(before), toward(after), after);
+      }
+      const lengths = [0];
+      for (let k = 1; k < points.length; k++) {
+        lengths.push(lengths[k - 1] + Math.hypot(points[k][0] - points[k - 1][0], points[k][1] - points[k - 1][1]));
+      }
+      return { points, lengths, length: lengths[lengths.length - 1], edge, next };
+    }
+
+    function chooseNextEdge(edge, type) {
+      const options = edge.to.exits.filter((e) => e.to !== edge.from);   // no U-turns
+      const weights = options.map((e) => (edge.dx * e.dx + edge.dz * e.dz > 0.9 ? (type === 'bus' ? 8 : 3) : 1));
+      let pick = Math.random() * weights.reduce((sum, w) => sum + w, 0);
+      return options.find((e, i) => (pick -= weights[i]) <= 0) || options[0];
+    }
+
+    function roadHeight(x, z, onFlyover) {
+      if (onFlyover) {
+        const ramp = (FLYOVER.rampFoot - Math.abs(x)) / (FLYOVER.rampFoot - FLYOVER.rampTop);
+        return Math.max(0, Math.min(1, ramp)) * FLYOVER.height + 0.05;
+      }
+      const intoBridge = Math.min(z - RIVER_BRIDGES.from, RIVER_BRIDGES.to - z);   // road bridges over the river
+      return 0.04 + RIVER_BRIDGES.height * Math.max(0, Math.min(1, (intoBridge + 3) / 3));
     }
 
     function buildTraffic() {
       if (!TRAFFIC.enabled || traffic) return;
-      const lanes = buildLanes();
-      if (!lanes.length) return;
-      const totalLength = lanes.reduce((sum, lane) => sum + lane.length, 0);
+      paveRoundaboutMouths();
+      const edges = buildRoadGraph();
+      const totalLength = edges.reduce((sum, e) => sum + e.length, 0);
       const wanted = Math.max(0, Math.min(300, Math.round(TRAFFIC.vehicles)));
+      if (!wanted) return;
+      // spread the vehicles evenly over all roads
       const vehicles = [];
-      lanes.forEach((lane, laneIndex) => {
-        const count = Math.max(1, Math.round((wanted * lane.length) / totalLength));
-        lane.speed = (8 + Math.random() * 5) * TRAFFIC.speed;     // metres per second
-        for (let k = 0; k < count; k++) {
-          const spacing = lane.length / count;
-          const type = (vehicles.length % 7 === 3) ? 'bus' : (vehicles.length % 5 === 2 ? 'van' : 'car');
-          vehicles.push({ lane, type, u: (k + 0.15 + Math.random() * 0.7) * spacing });
-        }
-      });
+      let covered = 0, index = 0;
+      for (let k = 0; k < wanted; k++) {
+        const target = ((k + 0.5) / wanted) * totalLength;
+        while (covered + edges[index].length < target) covered += edges[index++].length;
+        const edge = edges[index];
+        const type = (k % 7 === 3) ? 'bus' : (k % 5 === 2 ? 'van' : 'car');
+        // start on the straight part of the road, clear of the junctions at both ends
+        const first = edge.from.roundabout ? 54 : 22;
+        const last = edge.length - (edge.to.roundabout ? 54 : 22);
+        const along = Math.max(first, Math.min(last, target - covered));
+        const leg = buildLeg(lanePoint(edge, edge.from, along), edge, chooseNextEdge(edge, type));
+        vehicles.push({ type, leg, u: 0, segment: 1, speed: (8 + Math.random() * 5) * TRAFFIC.speed, x: 0, z: 0, hx: edge.dx, hz: edge.dz, y: 0 });
+      }
       const group = new THREE.Group();
       group.name = 'BCity_Traffic';
       const meshes = {};
@@ -108093,28 +108229,201 @@ Y29EZWNvZGVyTW9kdWxlIl0gPSBEcmFjb0RlY29kZXJNb2R1bGU7Cg==
       scene.add(group);
 
       const dummy = new THREE.Object3D();
+      dummy.rotation.order = 'YXZ';   // turn first, then tilt on the flyover ramps
       const place = () => {
         vehicles.forEach((v) => {
-          const lane = v.lane;
-          const s = Math.max(0.001, Math.min(1, v.u / 10, (lane.length - v.u) / 10));
-          dummy.position.set(lane.sx + lane.dx * v.u, 0.04, lane.sz + lane.dz * v.u);
-          dummy.rotation.set(0, Math.atan2(lane.dx, lane.dz), 0);
-          dummy.scale.setScalar(s);
+          const { points, lengths, edge } = v.leg;
+          while (v.segment < points.length - 1 && lengths[v.segment] < v.u) v.segment++;
+          const a = points[v.segment - 1], b = points[v.segment];
+          const size = lengths[v.segment] - lengths[v.segment - 1] || 1;
+          const t = Math.max(0, Math.min(1, (v.u - lengths[v.segment - 1]) / size));
+          const px = a[0] + (b[0] - a[0]) * t, pz = a[1] + (b[1] - a[1]) * t;
+          [v.x, v.z] = steerAroundPillars(px, pz);
+          const [nextX, nextZ] = steerAroundPillars(px + (b[0] - a[0]) / size, pz + (b[1] - a[1]) / size);
+          const reach = Math.hypot(nextX - v.x, nextZ - v.z) || 1;
+          v.hx = (nextX - v.x) / reach;
+          v.hz = (nextZ - v.z) / reach;
+          v.y = roadHeight(v.x, v.z, edge.flyover);
+          const rise = roadHeight(v.x + v.hx, v.z + v.hz, edge.flyover) - roadHeight(v.x - v.hx, v.z - v.hz, edge.flyover);
+          dummy.position.set(v.x, v.y, v.z);
+          dummy.rotation.set(-Math.atan2(rise, 2), Math.atan2(v.hx, v.hz), 0);
           dummy.updateMatrix();
           meshes[v.type].setMatrixAt(v.index, dummy.matrix);
         });
         Object.values(meshes).forEach((mesh) => { mesh.instanceMatrix.needsUpdate = true; });
       };
+      // Slows a vehicle down when another one is just ahead in the same direction, so they do not drive through each other.
+      const pace = (v) => {
+        let factor = 1;
+        for (const o of vehicles) {
+          const dx = o.x - v.x, dz = o.z - v.z;
+          if (o === v || Math.abs(dx) > 22 || Math.abs(dz) > 22 || Math.abs(o.y - v.y) > 3) continue;
+          const ahead = dx * v.hx + dz * v.hz;
+          const across = Math.abs(dx * v.hz - dz * v.hx);
+          if (ahead <= 0 || across > 2.2 || v.hx * o.hx + v.hz * o.hz < 0.7) continue;
+          const clearance = (v.type === 'bus' ? 5.5 : 2.6) + (o.type === 'bus' ? 5.5 : 2.6) + 2;
+          factor = Math.min(factor, Math.max(0.15, (ahead - clearance) / 8));
+        }
+        return factor;
+      };
       place();
       traffic = {
         update(dt) {
           vehicles.forEach((v) => {
-            v.u += v.lane.speed * dt;
-            if (v.u > v.lane.length) v.u -= v.lane.length;
+            v.u += v.speed * pace(v) * dt;
+            while (v.u >= v.leg.length) {
+              v.u -= v.leg.length;
+              const { points, next } = v.leg;
+              v.leg = buildLeg(points[points.length - 1], next, chooseNextEdge(next, v.type));
+              v.segment = 1;
+            }
           });
           place();
         }
       };
+    }
+
+    // ---------- Aeroplanes flying between the two airports ----------
+    // The aircraft waiting on each runway in the 3D model takes off, flies across the city and lands at the other airport.
+    // Both leave together and swap airports on every flight. Change in data.js: flights: { enabled: true, speed: 1 }
+    const FLIGHTS = Object.assign({ enabled: true, speed: 1 }, SETTINGS.flights || {});
+    let flights = null;
+
+    // Where each waiting aircraft stands in the model (its main wheels) and which way its nose points (1 = south, -1 = north).
+    const RUNWAY_AIRCRAFT = [
+      { airport: 'Airport_East', x: 700, z: 43.5, nose: 1 },
+      { airport: 'Airport_West', x: -700, z: 136.5, nose: -1 }
+    ];
+    // Route from the eastern runway to the western one: [x, height, z, speed in metres per second].
+    // The other direction is the same route turned half-way round the point (0, 90), so the two aircraft never meet.
+    // On the ground they keep to the city side of the runway and bend that way when climbing and landing,
+    // to pass clear of the elevated railway and its pillars on the far side.
+    const FLIGHT_ROUTE = [
+      [688, 0, 105, 1.5], [688, 0, 118, 15], [688, 0, 142, 28], [687.6, 0, 168, 37],     // take-off run
+      [686.8, 1.5, 190, 40], [683.5, 5, 214, 42], [674, 14, 244, 44], [655, 27, 284, 47],            // lift-off
+      [610, 46, 352, 50], [540, 68, 428, 54], [430, 90, 478, 58],                                // climbing turn to the west
+      [220, 110, 495, 60], [0, 115, 495, 60], [-220, 110, 495, 58],                              // cruise over the city
+      [-430, 90, 478, 54], [-540, 68, 432, 50], [-610, 47, 360, 46],                             // descending turn to the north
+      [-652, 30, 296, 42], [-673, 17, 248, 39], [-684, 6.5, 214, 37], [-688, 1.5, 190, 35],
+      [-688, 0, 168, 33], [-688, 0, 135, 25], [-688, 0, 102, 14], [-688, 0, 75, 1.5]     // touch-down and stop
+    ];
+    const FLIGHT_WAIT = 8;   // seconds on the ground before the next departure
+
+    // Cuts the aircraft standing on a runway out of the airport model, so that it can move.
+    function takeRunwayAircraft({ airport, x, z, nose }) {
+      const root = cityRoot.getObjectByName(airport);
+      if (!root) return null;
+      const meshes = [];
+      root.traverse((o) => { if (o.isMesh && !o.isInstancedMesh && /^Aircraft/.test(o.name)) meshes.push(o); });
+      const plane = new THREE.Group(), gear = new THREE.Group();
+      plane.rotation.order = 'YXZ';   // heading first, then nose up/down, then banking
+      plane.add(gear);
+      const point = new THREE.Vector3(), normalMatrix = new THREE.Matrix3();
+      meshes.forEach((mesh) => {
+        const source = mesh.geometry, position = source.attributes.position, normal = source.attributes.normal, index = source.index;
+        mesh.updateWorldMatrix(true, false);
+        normalMatrix.getNormalMatrix(mesh.matrixWorld);
+        const parts = { body: { p: [], n: [] }, gear: { p: [], n: [] } };
+        const keep = [];
+        const total = index ? index.count : position.count;
+        for (let i = 0; i < total; i += 3) {
+          const ids = [0, 1, 2].map((k) => (index ? index.getX(i + k) : i + k));
+          // vertices relative to the main wheels, with the nose towards +z
+          const corners = ids.map((id) => {
+            point.fromBufferAttribute(position, id).applyMatrix4(mesh.matrixWorld);
+            return [(point.x - x) * nose, point.y, (point.z - z) * nose];
+          });
+          const middle = (axis) => (corners[0][axis] + corners[1][axis] + corners[2][axis]) / 3;
+          if (Math.abs(middle(0)) > 23 || middle(2) < -24 || middle(2) > 23) { keep.push(...ids); continue; }
+          const name = mesh.material.name;
+          const wheels = name === 'M_Tire' || (name === 'M_PlaneGrey' && corners.every((c) => Math.abs(c[0]) < 3.2 && c[1] < 5.2));
+          const part = parts[wheels ? 'gear' : 'body'];
+          corners.forEach((c, k) => {
+            part.p.push(...c);
+            point.fromBufferAttribute(normal, ids[k]).applyMatrix3(normalMatrix).normalize();
+            part.n.push(point.x * nose, point.y, point.z * nose);
+          });
+        }
+        if (keep.length === total) return;
+        const rest = new THREE.BufferGeometry();        // what stays parked
+        Object.entries(source.attributes).forEach(([key, value]) => rest.setAttribute(key, value));
+        rest.setIndex(keep);
+        mesh.geometry = rest;
+        Object.entries(parts).forEach(([key, part]) => {
+          if (!part.p.length) return;
+          const geometry = new THREE.BufferGeometry();
+          geometry.setAttribute('position', new THREE.Float32BufferAttribute(part.p, 3));
+          geometry.setAttribute('normal', new THREE.Float32BufferAttribute(part.n, 3));
+          const piece = new THREE.Mesh(geometry, mesh.material);
+          piece.frustumCulled = false;
+          (key === 'gear' ? gear : plane).add(piece);
+        });
+      });
+      if (plane.children.length < 2) return null;
+      plane.name = 'BCity_Aeroplane';
+      plane.userData.gear = gear;
+      return plane;
+    }
+
+    // Turns the route into closely spaced samples that know their distance along the path and their time.
+    function buildFlightPath() {
+      const curve = new THREE.CatmullRomCurve3(FLIGHT_ROUTE.map((p) => new THREE.Vector3(p[0], p[1], p[2])), false, 'centripetal');
+      const samples = [];
+      const add = (x, y, z, speed) => {
+        const last = samples[samples.length - 1];
+        const step = last ? Math.hypot(x - last.x, y - last.y, z - last.z) : 0;
+        samples.push({ x, y, z, speed, d: last ? last.d + step : 0, t: last ? last.t + (2 * step) / (speed + last.speed) : 0 });
+      };
+      const segments = FLIGHT_ROUTE.length - 1, fine = 40;
+      for (let k = 0; k <= segments * fine; k++) {
+        const p = curve.getPoint(k / (segments * fine));
+        const i = Math.min(segments - 1, Math.floor(k / fine)), f = k / fine - i;
+        add(p.x, Math.max(0, p.y), p.z, THREE.MathUtils.lerp(FLIGHT_ROUTE[i][3], FLIGHT_ROUTE[i + 1][3], f));
+      }
+      return samples;
+    }
+
+    // Position along the path, looked up by distance ("d") or by time ("t").
+    function pathPoint(samples, key, value) {
+      let low = 0, high = samples.length - 1;
+      while (high - low > 1) {
+        const mid = (low + high) >> 1;
+        if (samples[mid][key] <= value) low = mid; else high = mid;
+      }
+      const a = samples[low], b = samples[high];
+      const f = THREE.MathUtils.clamp((value - a[key]) / (b[key] - a[key] || 1), 0, 1);
+      const mix = (name) => a[name] + (b[name] - a[name]) * f;
+      return { x: mix('x'), y: mix('y'), z: mix('z'), d: mix('d') };
+    }
+
+    function buildFlights() {
+      if (!FLIGHTS.enabled || flights) return;
+      const planes = RUNWAY_AIRCRAFT.map(takeRunwayAircraft);
+      planes.forEach((plane) => { if (plane) scene.add(plane); });
+      if (planes.some((plane) => !plane)) return;
+      const samples = buildFlightPath();
+      const length = samples[samples.length - 1].d, duration = samples[samples.length - 1].t;
+      const at = (d) => pathPoint(samples, 'd', THREE.MathUtils.clamp(d, 0, length));
+      const heading = (d) => { const a = at(d - 4), b = at(d + 4); return Math.atan2(b.x - a.x, b.z - a.z); };
+      let clock = 0;
+      const place = () => {
+        const cycle = FLIGHT_WAIT + duration;
+        const flight = Math.floor(clock / cycle);
+        const here = pathPoint(samples, 't', Math.max(0, clock - flight * cycle - FLIGHT_WAIT));
+        const a = at(here.d - 6), b = at(here.d + 6);
+        const slope = Math.atan2(b.y - a.y, Math.hypot(b.x - a.x, b.z - a.z) || 1);
+        const turn = Math.atan2(Math.sin(heading(here.d + 20) - heading(here.d - 20)), Math.cos(heading(here.d + 20) - heading(here.d - 20)));
+        const nose = slope * 0.6 + 0.07 * Math.min(1, here.y / 6);                     // nose slightly up in the air
+        const bank = THREE.MathUtils.clamp(-turn * 1.4, -0.45, 0.45) * THREE.MathUtils.clamp((here.y - 14) / 25, 0, 1);
+        planes.forEach((plane, i) => {
+          const back = (flight + i) % 2 === 1;   // this flight goes from west to east
+          plane.position.set(back ? -here.x : here.x, here.y, back ? 180 - here.z : here.z);
+          plane.rotation.set(-nose, heading(here.d) + (back ? Math.PI : 0), bank);
+          plane.userData.gear.visible = here.y < (slope < -0.02 ? 45 : 14);            // wheels fold away in flight
+        });
+      };
+      place();
+      flights = { update(dt) { clock += dt * Math.max(0, FLIGHTS.speed); place(); } };
     }
 
     let lowPower = false;
@@ -108249,6 +108558,7 @@ Y29EZWNvZGVyTW9kdWxlIl0gPSBEcmFjb0RlY29kZXJNb2R1bGU7Cg==
         if (autoMotion) {
           if (mixer) mixer.update(dt);
           if (traffic) traffic.update(dt);
+          if (flights) flights.update(dt);
         }
         if (controls) controls.update();
         if (controls && camera.userData.baseNear === undefined) camera.userData.baseNear = camera.near;
