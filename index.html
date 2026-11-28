@@ -372,10 +372,9 @@
         <div class="contact-info">
           <h3>AM STUDIO DIGITAL</h3>
           <p>Building games. Creating virtual worlds that connect entertainment, businesses, brands, and people.</p>
-          <div class="contact-line"><b>EMAIL</b><a id="emailLink" href="mailto:your-email@example.com">[INSERT OFFICIAL EMAIL]</a></div>
-          <div class="contact-line"><b>PHONE</b><span>[INSERT BUSINESS PHONE]</span></div>
-          <div class="contact-line"><b>LOCATION</b><span>[INSERT COMPANY LOCATION]</span></div>
-          <div class="contact-line"><b>WEBSITE</b><span>[INSERT WEBSITE URL]</span></div>
+          <div class="contact-line"><b>EMAIL</b><a id="emailLink" href="mailto:amstudiodigitalhub@gmail.com">amstudiodigitalhub@gmail.com</a></div>
+          <div class="contact-line"><b>PHONE</b><a id="phoneLink" href="https://wa.me/9539265919" target="_blank">+91 95392 65919</a></div>
+        
         </div>
         <form id="contactForm">
           <h3>Send an inquiry</h3>
@@ -414,7 +413,7 @@
     document.querySelectorAll('.reveal').forEach(el => observer.observe(el));
 
     // Static-site contact form: prepares an email; no server or database is required.
-    const CONTACT_EMAIL = 'your-email@example.com'; // Replace with your official email.
+    const CONTACT_EMAIL = 'amstudiodigitalhub@gmail.com'; // Replace with your official email.
     document.getElementById('contactForm').addEventListener('submit', event => {
       event.preventDefault();
       const data = new FormData(event.currentTarget);
@@ -426,7 +425,7 @@
         'Phone: ' + (data.get('phone') || 'Not provided') + '\\n\\n' +
         'Message:\\n' + data.get('message')
       );
-      if (CONTACT_EMAIL === 'your-email@example.com') {
+      if (CONTACT_EMAIL === 'amstudiodigitalhub@gmail.com') {
         document.getElementById('formStatus').textContent = 'Please replace the placeholder email address in the HTML before using the inquiry form.';
         return;
       }
